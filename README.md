@@ -1,8 +1,8 @@
 # herdr-freebuff
 
-[![CI](https://github.com/jond34/herdr-freebuff/actions/workflows/ci.yml/badge.svg)](https://github.com/jond34/herdr-freebuff/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/jond34/herdr-freebuff)](https://github.com/jond34/herdr-freebuff/releases)
-[![License: MIT](https://img.shields.io/github/license/jond34/herdr-freebuff)](LICENSE)
+[![CI](https://github.com/jondlorenzo/herdr-freebuff/actions/workflows/ci.yml/badge.svg)](https://github.com/jondlorenzo/herdr-freebuff/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/jondlorenzo/herdr-freebuff)](https://github.com/jondlorenzo/herdr-freebuff/releases)
+[![License: MIT](https://img.shields.io/github/license/jondlorenzo/herdr-freebuff)](LICENSE)
 
 Run [Freebuff](https://freebuff.com) in a [Herdr](https://herdr.dev) pane and let
 Herdr see it: `idle` / `working` / `blocked` in the sidebar, native
@@ -19,7 +19,7 @@ restart.
 Two commands, no configuration:
 
 ```sh
-herdr plugin install jond34/herdr-freebuff
+herdr plugin install jondlorenzo/herdr-freebuff
 herdr plugin pane open --plugin freebuff.integration --entrypoint task
 ```
 

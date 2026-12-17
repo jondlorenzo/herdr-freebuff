@@ -114,7 +114,7 @@ a self-reported agent.
 ### Install
 
 ```sh
-herdr plugin install jond34/herdr-freebuff
+herdr plugin install jondlorenzo/herdr-freebuff
 ```
 
 Open the `task` pane with
@@ -163,8 +163,8 @@ a plugin configuration error. See [Limits](README.md#limits).
   Esc, exit/release, two panes in one directory, named-session restart restore,
   and an isolated install from the tagged commit.
 
-[0.1.4]: https://github.com/jond34/herdr-freebuff/releases/tag/v0.1.4
-[0.1.3]: https://github.com/jond34/herdr-freebuff/releases/tag/v0.1.3
-[0.1.2]: https://github.com/jond34/herdr-freebuff/releases/tag/v0.1.2
-[0.1.1]: https://github.com/jond34/herdr-freebuff/releases/tag/v0.1.1
-[0.1.0]: https://github.com/jond34/herdr-freebuff/releases/tag/v0.1.0
+[0.1.4]: https://github.com/jondlorenzo/herdr-freebuff/releases/tag/v0.1.4
+[0.1.3]: https://github.com/jondlorenzo/herdr-freebuff/releases/tag/v0.1.3
+[0.1.2]: https://github.com/jondlorenzo/herdr-freebuff/releases/tag/v0.1.2
+[0.1.1]: https://github.com/jondlorenzo/herdr-freebuff/releases/tag/v0.1.1
+[0.1.0]: https://github.com/jondlorenzo/herdr-freebuff/releases/tag/v0.1.0
