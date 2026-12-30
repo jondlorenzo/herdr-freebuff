@@ -10,6 +10,11 @@ const { spawn, spawnSync } = require('node:child_process')
 const REPO = path.resolve(__dirname, '..')
 const LAUNCH = path.join(REPO, 'scripts', 'launch.sh')
 const DOCTOR = path.join(REPO, 'scripts', 'doctor.sh')
+// Concurrent Node versions share a process table, just like Herdr sessions.
+const sharedPane = `w${process.pid}:p2`
+delete process.env.HERDR_ACTIVE_PANE_ID
+delete process.env.HERDR_SOCKET_PATH
+delete process.env.HERDR_PLUGIN_CONTEXT_JSON
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -32,6 +37,10 @@ function setup(t) {
 'use strict'
 const fs = require('fs')
 const args = process.argv.slice(2)
+if (process.env.FAIL_ONCE === args[1] && !fs.existsSync(process.env.HERDR_STUB_LOG + '.failed')) {
+  fs.writeFileSync(process.env.HERDR_STUB_LOG + '.failed', '1')
+  process.exit(1)
+}
 fs.appendFileSync(process.env.HERDR_STUB_LOG, JSON.stringify(args) + '\\n')
 if (args[0] === 'pane' && args[1] === 'read') {
   try {
@@ -324,8 +333,12 @@ test('launch task binds the child PID, reports state/session, and releases', { t
   writeLog(chat, childPid, '[send-message] Sending message with sdk run config')
   await waitFor('working after turn start', () => states(ctx, 'pane-a').at(-1) === 'working')
 
-  writeLog(chat, childPid, 'End agent base3 step 3', { data: { shouldEndTurn: true } })
-  await waitFor('idle after End agent shouldEndTurn', () => states(ctx, 'pane-a').at(-1) === 'idle')
+  writeLog(chat, childPid, 'End agent child step 3', { data: { shouldEndTurn: true } })
+  writeLog(chat, childPid, '[chat-runtime] Freebuff session over; holding queued messages until rejoin')
+  await sleep(150)
+  assert.equal(states(ctx, 'pane-a').at(-1), 'working')
+  writeLog(chat, childPid, 'Main prompt finished')
+  await waitFor('idle after main prompt', () => states(ctx, 'pane-a').at(-1) === 'idle')
 
   const beforeFastTurn = states(ctx, 'pane-a').length
   writeLog(chat, childPid, '[send-message] Sending message with sdk run config')
@@ -389,7 +402,7 @@ test('unresolved chat never falls back to an unrelated newest chat', { timeout: 
 
   const pane = startPane(ctx, { pane: 'pane-a', chatDir: path.join(ctx.root, 'outside-chat') })
   const childPid = await waitForChild(pane)
-  await waitFor('startup idle', () => states(ctx, 'pane-a').includes('idle'))
+  await waitFor('unresolved pane', () => states(ctx, 'pane-a').includes('unknown'))
 
   await sleep(800)
   assert.equal(sessions(ctx, 'pane-a').length, 0, 'must not bind the unrelated newest chat')
@@ -517,19 +530,75 @@ test('resume-named validates and forwards the chat, resume-last stays project-sc
   assert.equal(argValue(sessions(ctx, 'pane-last')[0], '--agent-session-id'), 'chat-1')
 })
 
+test('named restore follows the new log and doctor reports the live id', async (t) => {
+  const ctx = setup(t)
+  createChat(ctx, 'original')
+  const chat = createChat(ctx, 'continued')
+  const pane = startPane(ctx, { pane: `restored-${process.pid}`, mode: 'resume-named', chatId: 'original', chatDir: chat })
+  const pid = await waitForChild(pane)
+  await waitFor('restored session', () => sessions(ctx, pane.pane).length)
+  assert.equal(argValue(sessions(ctx, pane.pane)[0], '--agent-session-id'), 'continued')
+  writeLog(chat, pid, '[send-message] Sending message')
+  await waitFor('working after restart', () => states(ctx, pane.pane).at(-1) === 'working')
+  const result = spawnSync('sh', [DOCTOR], {
+    cwd: ctx.projectDir, env: doctorEnv(ctx, { pane: pane.pane }), encoding: 'utf8',
+  })
+  assert.equal(JSON.parse(result.stdout).binding.chatId, 'continued')
+})
+
+for (const command of ['report-agent', 'report-agent-session']) {
+  test(`a transient ${command} failure recovers without another file change`, async (t) => {
+    const ctx = setup(t)
+    const chat = createChat(ctx, 'retry')
+    const pane = startPane(ctx, { chatDir: chat, env: { FAIL_ONCE: command } })
+    await waitFor('recorded failure', () => fs.existsSync(ctx.calls + '.failed'))
+    await waitFor('session and state', () =>
+      sessions(ctx, pane.pane).length === 1 && states(ctx, pane.pane).at(-1) === 'idle')
+    const calls = readCalls(ctx)
+    assert.equal(calls[0][1], 'report-agent')
+    assert.ok(calls.every((args, i) => !i || seqOf(args) > seqOf(calls[i - 1])))
+  })
+}
+
+test('file notifications beat a slow poll and reports keep up with register-pane', async (t) => {
+  const ctx = setup(t)
+  const chat = createChat(ctx, 'fast')
+  const pane = startPane(ctx, { chatDir: chat, env: { FREEBUFF_WATCHER_POLL_MS: '3000' } })
+  const pid = await waitForChild(pane)
+  await waitFor('session', () => sessions(ctx, pane.pane).length)
+  const registration = Date.now() * 1000
+  writeLog(chat, pid, '[send-message] Sending message')
+  await waitFor('file notification', () => states(ctx, pane.pane).at(-1) === 'working', 1500)
+  assert.ok(seqOf(callsFor(ctx, pane.pane, 'report-agent').at(-1)) > registration)
+})
+
+test('polling still tracks a pane when filesystem notifications are unavailable', async (t) => {
+  const ctx = setup(t)
+  const chat = createChat(ctx, 'poll')
+  const preload = path.join(ctx.root, 'no-watch.js')
+  fs.writeFileSync(preload, "require('node:fs').watch = () => { throw Error('unavailable') }")
+  const pane = startPane(ctx, { chatDir: chat, env: { NODE_OPTIONS: `--require="${preload}"` } })
+  const pid = await waitForChild(pane)
+  await waitFor('session', () => sessions(ctx, pane.pane).length)
+  writeLog(chat, pid, '[send-message] Sending message')
+  await waitFor('working with polling', () => states(ctx, pane.pane).at(-1) === 'working')
+  writeLog(chat, pid, 'Main prompt finished')
+  await waitFor('idle with polling', () => states(ctx, pane.pane).at(-1) === 'idle')
+})
+
 test('doctor discovers the pane watcher and its chat binding', { timeout: 20000 }, async (t) => {
   const ctx = setup(t)
   const chat = createChat(ctx, 'chat-doctor')
-  const pane = startPane(ctx, { pane: 'pane-doctor', chatDir: chat })
+  const pane = startPane(ctx, { pane: `doctor-${process.pid}`, chatDir: chat })
   const childPid = await waitForChild(pane)
-  await waitFor('doctor session report', () => sessions(ctx, 'pane-doctor').length > 0)
+  await waitFor('doctor session report', () => sessions(ctx, pane.pane).length > 0)
 
   const result = spawnSync('sh', [DOCTOR], {
     cwd: ctx.projectDir,
     env: {
       ...process.env,
       HERDR_ENV: '1',
-      HERDR_PANE_ID: 'pane-doctor',
+      HERDR_PANE_ID: pane.pane,
       HERDR_PLUGIN_ROOT: REPO,
       FREEBUFF_CONFIG_DIR: ctx.config,
       FREEBUFF_BIN_PATH: ctx.fakeLauncher,
@@ -560,13 +629,13 @@ test('doctor selects the watcher from the matching Herdr session', { timeout: 20
   const socketA = path.join(ctx.root, 'session-a.sock')
   const socketB = path.join(ctx.root, 'session-b.sock')
   const paneA = startPane(ctx, {
-    pane: 'w1:p2',
+    pane: sharedPane,
     label: 'session-a',
     chatDir: chatA,
     env: { HERDR_SOCKET_PATH: socketA },
   })
   const paneB = startPane(ctx, {
-    pane: 'w1:p2',
+    pane: sharedPane,
     label: 'session-b',
     chatDir: chatB,
     env: { HERDR_SOCKET_PATH: socketB },
@@ -574,7 +643,7 @@ test('doctor selects the watcher from the matching Herdr session', { timeout: 20
   const childA = await waitForChild(paneA)
   const childB = await waitForChild(paneB)
   await waitFor('both session reports', () => {
-    const ids = sessions(ctx, 'w1:p2').map((session) =>
+    const ids = sessions(ctx, sharedPane).map((session) =>
       argValue(session, '--agent-session-id'),
     )
     return ids.includes('chat-a') && ids.includes('chat-b')
@@ -582,7 +651,7 @@ test('doctor selects the watcher from the matching Herdr session', { timeout: 20
 
   const result = spawnSync('sh', [DOCTOR], {
     cwd: ctx.projectDir,
-    env: doctorEnv(ctx, { pane: 'w1:p2', socketPath: socketA }),
+    env: doctorEnv(ctx, { pane: sharedPane, socketPath: socketA }),
     encoding: 'utf8',
     timeout: 5000,
   })
@@ -612,13 +681,13 @@ test('doctor refuses to choose between same-pane watchers without session identi
   const chatA = createChat(ctx, 'chat-a')
   const chatB = createChat(ctx, 'chat-b')
   const paneA = startPane(ctx, {
-    pane: 'w1:p2',
+    pane: sharedPane,
     label: 'session-a',
     chatDir: chatA,
     env: { HERDR_SOCKET_PATH: path.join(ctx.root, 'session-a.sock') },
   })
   const paneB = startPane(ctx, {
-    pane: 'w1:p2',
+    pane: sharedPane,
     label: 'session-b',
     chatDir: chatB,
     env: { HERDR_SOCKET_PATH: path.join(ctx.root, 'session-b.sock') },
@@ -626,7 +695,7 @@ test('doctor refuses to choose between same-pane watchers without session identi
   await waitForChild(paneA)
   await waitForChild(paneB)
   await waitFor('both session reports', () => {
-    const ids = sessions(ctx, 'w1:p2').map((session) =>
+    const ids = sessions(ctx, sharedPane).map((session) =>
       argValue(session, '--agent-session-id'),
     )
     return ids.includes('chat-a') && ids.includes('chat-b')
@@ -634,7 +703,7 @@ test('doctor refuses to choose between same-pane watchers without session identi
 
   const result = spawnSync('sh', [DOCTOR], {
     cwd: ctx.projectDir,
-    env: doctorEnv(ctx, { pane: 'w1:p2' }),
+    env: doctorEnv(ctx, { pane: sharedPane }),
     encoding: 'utf8',
     timeout: 5000,
   })

@@ -125,5 +125,5 @@ jobs:
       - name: Platform and manifest tests
         shell: powershell
         run: |
-          node --test --test-concurrency=1 tests/platform.test.js tests/manifest.test.js
+          node --test --test-concurrency=1 tests/platform.test.js tests/manifest.test.js tests/turns.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }

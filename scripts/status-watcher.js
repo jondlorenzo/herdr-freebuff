@@ -11,8 +11,7 @@
  *   log.jsonl           turn start/end, written synchronously by Freebuff
  *   chat-messages.json  ask_user blocks and the interruption marker
  *
- * The checkpoint is authoritative for blocked state. The pane screen is only a
- * fallback when the checkpoint is missing or unreadable.
+ * Screen reads cover missing, stale or unreadable checkpoints.
  *
  * This file is the only place the process reads its environment, and the only
  * place that decides what runs: one poll, one shutdown path, one entrypoint.
@@ -41,6 +40,7 @@
 'use strict'
 
 const os = require('os')
+const fs = require('fs')
 const path = require('path')
 const platform = require('./platform')
 const { createBinding } = require('./watcher/binding')
@@ -58,8 +58,19 @@ function debug(...args) {
 
 // Everything the process learns from its environment, read once. The modules
 // take what they need as arguments.
+function projectName() {
+  if (process.env.FREEBUFF_PROJECT_NAME) return process.env.FREEBUFF_PROJECT_NAME
+  if (process.argv.includes('--doctor')) {
+    try {
+      const ctx = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON)
+      if (ctx.focused_pane_cwd) return path.basename(ctx.focused_pane_cwd)
+    } catch {}
+  }
+  return path.basename(process.cwd())
+}
+
 const ENV = {
-  paneId: process.env.HERDR_PANE_ID || '',
+  paneId: process.env.HERDR_ACTIVE_PANE_ID || process.env.HERDR_PANE_ID || '',
   socketPath: process.env.HERDR_SOCKET_PATH || '',
   path: process.env.PATH || '',
   pluginRoot: process.env.HERDR_PLUGIN_ROOT || path.resolve(__dirname, '..'),
@@ -68,16 +79,16 @@ const ENV = {
   configDir:
     process.env.FREEBUFF_CONFIG_DIR ||
     path.join(os.homedir(), '.config', 'manicode'),
-  projectName: process.env.FREEBUFF_PROJECT_NAME || path.basename(process.cwd()),
+  projectName: projectName(),
   freebuffBin: process.env.FREEBUFF_BIN_PATH || '',
   startSource:
     process.env.FREEBUFF_SESSION_START_SOURCE === 'resume' ? 'resume' : 'startup',
   pollMs: Number(process.env.FREEBUFF_WATCHER_POLL_MS || 500),
   pidRefreshMs: Number(process.env.FREEBUFF_WATCHER_PID_REFRESH_MS || 2000),
   screenFallbackMs: Number(process.env.FREEBUFF_WATCHER_SCREEN_FALLBACK_MS || 5000),
-  // Everything this watcher may claim as its own was written after it started:
-  // a chat log older than this belongs to a session another pane launched.
-  bornAt: Date.now(),
+  // The launcher and watcher start concurrently. Allow for Node startup;
+  // a recent timestamp still requires a matching process.
+  bornAt: Date.now() - 5000,
   debug,
 }
 
@@ -106,6 +117,7 @@ const binding = createBinding({
   configDir: ENV.configDir,
   projectName: ENV.projectName,
   paneId: PANE_ID,
+  socketPath: ENV.socketPath,
   launcherPid: LAUNCHER_PID,
   explicitChatId: START_CHAT_ID,
   bornAt: ENV.bornAt,
@@ -125,17 +137,41 @@ const turns = createTurns({
   binding,
   readPaneText: herdr.readPaneText,
   screenFallbackMs: ENV.screenFallbackMs,
-  emit: (state, message, options) =>
-    options && options.sync
-      ? herdr.reportSync(state, message)
-      : herdr.report(state, message),
+  emit: herdr.report,
 })
 
 let sessionReported = ''
 let sessionCount = 0
 let shuttingDown = false
+let nextDiscovery = 0
+let unboundDelay = 100
+let chatWatch
+let projectWatch
+let wake
+
+function watch(dir, changed) {
+  try {
+    const handle = fs.watch(dir, { persistent: false }, changed)
+    handle.on('error', () => handle.close())
+    return handle
+  } catch {
+    // Filesystem notifications are optional. Polling also covers missed events.
+    return null
+  }
+}
 
 function bindChat(chatDir) {
+  chatWatch?.close()
+  projectWatch?.close()
+  chatWatch = watch(chatDir, (_, name) => {
+    if (name && name !== 'log.jsonl' && name !== 'chat-messages.json') return
+    // Coalesce a burst of related writes without postponing the first update.
+    wake ||= setTimeout(() => {
+      wake = null
+      turns.tick()
+    }, 15)
+  })
+  projectWatch = watch(path.dirname(chatDir), () => { nextDiscovery = 0 })
   turns.bind(chatDir)
   debug('bound chat:', chatDir)
   binding.bind(chatDir)
@@ -166,15 +202,32 @@ function loop() {
     return
   }
 
-  binding.refresh()
-  const found = binding.resolve()
-  if (found && found.chatDir !== turns.chatDir) bindChat(found.chatDir)
+  if (Date.now() >= nextDiscovery) {
+    if (!turns.chatDir && platform.seesOpenFiles) binding.refresh(true)
+    const found = binding.resolve()
+    if (found && found.chatDir !== turns.chatDir) bindChat(found.chatDir)
+    if (!found && turns.chatDir && !fs.existsSync(turns.chatDir)) {
+      chatWatch?.close()
+      projectWatch?.close()
+      binding.release()
+      turns.bind('')
+      sessionReported = ''
+      unboundDelay = 100
+    }
+    // Rediscover occasionally in case the OS missed a chat directory change.
+    if (turns.chatDir) {
+      nextDiscovery = Date.now() + (binding.writerAlive && projectWatch ? 30000 : 5000)
+    } else {
+      nextDiscovery = Date.now() + unboundDelay
+      unboundDelay = Math.min(2000, unboundDelay * 2)
+    }
+  }
 
   // tick() tails the log and evaluates the checkpoint for the bound chat, then
   // reports whatever that derives to.
   turns.tick()
   maybeReportSession()
-  setTimeout(loop, ENV.pollMs)
+  setTimeout(loop, turns.chatDir ? ENV.pollMs : Math.min(ENV.pollMs, unboundDelay / 2))
 }
 
 /* ------------------------------- Startup -------------------------------- */
@@ -188,9 +241,6 @@ function start() {
     debug('missing or invalid launcher pid')
     process.exit(1)
   }
-
-  binding.refresh(true)
-  turns.begin()
 
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => shutdown(`received ${signal}`))

@@ -162,19 +162,18 @@ function run({ platform, env, launcherPid = 0, chatId = '', pidRefreshMs = 2000 
       ? findWatcherForPane(platform, env.pluginRoot, env.paneId, env.socketPath)
       : null
   const watcher = watcherLookup ? watcherLookup.watcher : null
-  if (watcher) {
-    launcherPid = watcher.launcherPid
-    if (!chatId) chatId = watcher.explicitChatId
-  }
+  if (watcher) launcherPid = watcher.launcherPid
 
   // Where the process table cannot be searched, the watcher publishes its pane
   // binding instead, and it is the only truthful source for this pane.
-  const published = readPublished({
+  let published = readPublished({
     platform,
     configDir: env.configDir,
     projectName: env.projectName,
     paneId: env.paneId,
+    socketPath: env.socketPath,
   })
+  if (published && launcherPid && published.launcherPid !== launcherPid) published = null
   if (published && !launcherPid) launcherPid = published.launcherPid
 
   const binding = createBinding({
@@ -184,6 +183,7 @@ function run({ platform, env, launcherPid = 0, chatId = '', pidRefreshMs = 2000 
     paneId: env.paneId,
     launcherPid,
     pidRefreshMs,
+    bornAt: 0,
   })
   const herdr = createHerdr({
     platform,
@@ -197,14 +197,14 @@ function run({ platform, env, launcherPid = 0, chatId = '', pidRefreshMs = 2000 
   const bin =
     env.freebuffBin ||
     findOnPath('freebuff', env.path, platform.pathExtensions())
-  const children = launcherPid ? [...platform.descendants(launcherPid)] : []
+  if (launcherPid) binding.refresh(true)
+  const children = binding.pids
   let chatDir = chatId ? binding.chatDirFor(chatId) : ''
   if (!chatDir && published) chatDir = published.chatDir
-  if (!chatDir && platform.seesOpenFiles && launcherPid) {
+  if (!chatDir && launcherPid) {
     // An open file descriptor, or a log line written by a pid this launcher
     // owns, is evidence of which chat is in play. A directory timestamp is only
     // a resemblance, so this never names the newest chat on disk.
-    binding.refresh(true)
     const found = binding.resolve()
     if (found) chatDir = found.chatDir
   }

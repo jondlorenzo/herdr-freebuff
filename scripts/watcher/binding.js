@@ -8,9 +8,8 @@
 //   chat log the launcher holds open is named by an fd, or by a log line whose
 //   pid this launcher owns.
 //
-//   a host that cannot binds the chat log written after the watcher started and
-//   keeps that binding while its writer lives. Freshness stands in for identity
-//   there: a recycled pid cannot produce a log written after the pane launched.
+//   a host without open files checks recent log writers against a snapshot
+//   of the launcher's descendants. Freshness alone cannot identify a pane.
 //
 // `resolve()` returns a directory and the source that named it, or null. It
 // never guesses from a directory timestamp alone; a chat nobody can prove is a
@@ -22,6 +21,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { createHash } = require('crypto')
 
 const LOG_TAIL_BYTES = 8192
 
@@ -60,11 +60,12 @@ function positiveInt(value) {
   return Number.isInteger(value) && value > 0
 }
 
-function stateFileFor(paneId) {
+function stateFileFor(paneId, socketPath = '') {
+  const key = createHash('sha256').update(JSON.stringify([socketPath, paneId])).digest('hex')
   return path.join(
     os.tmpdir(),
     'herdr-freebuff-bind',
-    `${String(paneId || 'pane').replace(/[^A-Za-z0-9._-]/g, '_')}.json`,
+    `${key}.json`,
   )
 }
 
@@ -72,19 +73,19 @@ function stateFileFor(paneId) {
 // trust boundary: the file lives in a shared temp directory, so every field has
 // to agree before the value is used, and the writer has to still be alive or
 // the entry is a leftover from a pane that has gone.
-function readPublished({ platform, configDir, projectName, paneId }) {
+function readPublished({ platform, configDir, projectName, paneId, socketPath }) {
   // Only a host that publishes has anything to read.
   if (platform.seesProcessTable) return null
   let payload
   try {
-    payload = JSON.parse(fs.readFileSync(stateFileFor(paneId), 'utf8'))
+    payload = JSON.parse(fs.readFileSync(stateFileFor(paneId, socketPath), 'utf8'))
   } catch {
     return null
   }
   if (!payload || typeof payload !== 'object') return null
   if (payload.paneId !== paneId) return null
   if (!positiveInt(payload.watcherPid) || !positiveInt(payload.launcherPid)) return null
-  if (!platform.pidAlive(payload.watcherPid)) return null
+  if (!platform.pidAlive(payload.watcherPid) || !platform.pidAlive(payload.launcherPid)) return null
   const dir = payload.chatDir
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return null
   const chatsDir = path.join(configDir, 'projects', projectName, 'chats')
@@ -103,6 +104,7 @@ function createBinding({
   configDir,
   projectName,
   paneId,
+  socketPath,
   launcherPid,
   explicitChatId = '',
   bornAt = Date.now(),
@@ -110,11 +112,12 @@ function createBinding({
 }) {
   const projectsRoot = path.join(configDir, 'projects')
   const chatsDir = path.join(projectsRoot, projectName, 'chats')
-  const stateFile = stateFileFor(paneId)
+  const stateFile = stateFileFor(paneId, socketPath)
 
   let activePids = new Set()
   let lastPidRefresh = 0
-  let sticky = ''
+  let current = ''
+  let currentWriter = 0
 
   /* ------------------------------- PIDs ---------------------------------- */
 
@@ -125,14 +128,13 @@ function createBinding({
 
     const next = new Set()
     if (platform.pidAlive(launcherPid)) next.add(launcherPid)
-    // Keep previously discovered pids that are still alive. This covers
-    // reparenting, a transient read failure, and hosts with no tree to walk
-    // that learn the writing pid from the chat log instead.
+    // A wrapper can exit before its child. Keep a writer that we already
+    // identified while it is alive, including across a failed tree read.
     for (const pid of activePids) {
       if (platform.pidAlive(pid)) next.add(pid)
     }
     for (const pid of platform.descendants(launcherPid)) {
-      if (platform.pidAlive(pid)) next.add(pid)
+      if (pid !== process.pid && platform.pidAlive(pid)) next.add(pid)
     }
     activePids = next
   }
@@ -140,8 +142,8 @@ function createBinding({
   // A log line from a pid this launcher does not own belongs to another pane or
   // an older process. Resolve a just-spawned child once before rejecting it.
   function owns(pid) {
-    if (activePids.has(pid)) return true
-    refresh(true)
+    if (activePids.has(pid)) return platform.pidAlive(pid)
+    refresh()
     return activePids.has(pid)
   }
 
@@ -155,14 +157,13 @@ function createBinding({
       return []
     }
     const pids = new Set()
-    const pattern = /"pid"\s*:\s*(\d+)/g
-    let match
-    while ((match = pattern.exec(text)) !== null) pids.add(Number(match[1]))
+    for (const line of text.split('\n')) {
+      try {
+        const pid = JSON.parse(line)?.pid
+        if (positiveInt(pid)) pids.add(pid)
+      } catch {}
+    }
     return [...pids]
-  }
-
-  function logTailHasActivePid(dir) {
-    return logTailPids(dir).some((pid) => activePids.has(pid))
   }
 
   /* --------------------------- Chat discovery ---------------------------- */
@@ -182,11 +183,12 @@ function createBinding({
         const matched = roots.find((candidate) => target.startsWith(candidate + path.sep))
         if (!matched) continue
         const segments = target.slice(matched.length + 1).split(path.sep)
-        if (segments.length < 4 || segments[1] !== 'chats') continue
+        if (segments.length !== 4 || segments[1] !== 'chats' ||
+            segments[3] !== 'log.jsonl' || !safeChatId(segments[2])) continue
         const dir = path.join(projectsRoot, segments[0], 'chats', segments[2])
         if (!isDirectory(dir)) continue
         try {
-          const mtime = fs.statSync(dir).mtimeMs
+          const mtime = fs.statSync(target).mtimeMs
           if (mtime > bestMtime) {
             bestMtime = mtime
             best = dir
@@ -198,79 +200,31 @@ function createBinding({
   }
 
   function chatDirByPidScan() {
-    let projects
+    let names
     try {
-      projects = fs.readdirSync(projectsRoot)
+      names = fs.readdirSync(chatsDir)
     } catch {
       return ''
     }
-
-    for (const project of projects) {
-      const dir = path.join(projectsRoot, project, 'chats')
-      let names
-      try {
-        names = fs.readdirSync(dir)
-      } catch {
-        continue
-      }
-      const candidates = []
-      for (const name of names) {
-        const full = path.join(dir, name)
-        if (!isDirectory(full)) continue
-        try {
-          candidates.push({ full, mtime: fs.statSync(full).mtimeMs })
-        } catch {}
-      }
-      candidates.sort((a, b) => b.mtime - a.mtime)
-      for (const candidate of candidates.slice(0, 50)) {
-        if (logTailHasActivePid(candidate.full)) return candidate.full
-      }
-    }
-    return ''
-  }
-
-  function logWrittenSince(dir, sinceMs) {
-    try {
-      return fs.statSync(path.join(dir, 'log.jsonl')).mtimeMs >= sinceMs
-    } catch {
-      return false
-    }
-  }
-
-  function chatDirByFreshLog() {
-    let projects
-    try {
-      projects = fs.readdirSync(projectsRoot)
-    } catch {
-      return ''
-    }
-
     const candidates = []
-    for (const project of projects) {
-      const dir = path.join(projectsRoot, project, 'chats')
-      let names
+    for (const name of names) {
+      if (!safeChatId(name)) continue
+      const full = path.join(chatsDir, name)
       try {
-        names = fs.readdirSync(dir)
-      } catch {
-        continue
-      }
-      for (const name of names) {
-        const full = path.join(dir, name)
-        if (!isDirectory(full) || !logWrittenSince(full, bornAt)) continue
-        try {
-          candidates.push({ full, mtime: fs.statSync(full).mtimeMs })
-        } catch {}
-      }
+        const mtime = fs.statSync(path.join(full, 'log.jsonl')).mtimeMs
+        if (mtime >= bornAt) candidates.push({ full, mtime })
+      } catch {}
     }
-
     candidates.sort((a, b) => b.mtime - a.mtime)
-    for (const candidate of candidates.slice(0, 20)) {
-      const live = logTailPids(candidate.full).filter((pid) => platform.pidAlive(pid))
-      if (!live.length) continue
-      // The writing pid is never a descendant here, so the log is the only
-      // source of it: without this, every log line would be rejected.
-      for (const pid of live) activePids.add(pid)
-      return candidate.full
+    for (const { full } of candidates.slice(0, 50)) {
+      // Once a writer is known, another pane updating its log should never
+      // require another process snapshot.
+      const writer = logTailPids(full).find((pid) =>
+        currentWriter && platform.pidAlive(currentWriter) ? pid === currentWriter : owns(pid))
+      if (writer) {
+        currentWriter = writer
+        return full
+      }
     }
     return ''
   }
@@ -285,28 +239,15 @@ function createBinding({
     return chatDirFor(explicitChatId)
   }
 
-  function stickyLive() {
-    if (!sticky || !isDirectory(sticky)) return false
-    return logTailPids(sticky).some((pid) => platform.pidAlive(pid))
-  }
-
   function resolve() {
-    if (explicitChatId) {
-      // An explicit resume target is valid only if it exists. Do not fall back:
-      // Freebuff silently falls back to the newest chat on a missing
-      // --continue target, which would defeat the explicit id.
-      const dir = explicitDir()
-      return dir ? { chatDir: dir, source: 'explicit' } : null
+    // The resume target supplies history. The CLI can write its next turn
+    // under a fresh id. Only follow a log owned by this launcher.
+    if (!current && explicitChatId && !explicitDir()) return null
+    if (platform.seesOpenFiles) {
+      refresh()
+      const byFd = chatDirByProcFd()
+      if (byFd) return { chatDir: byFd, source: 'proc-fd' }
     }
-    if (!platform.seesOpenFiles) {
-      // Keep the binding this pane already made: another pane in the same
-      // project can create a newer chat, and this watcher must not follow it.
-      if (stickyLive()) return { chatDir: sticky, source: 'sticky' }
-      const fresh = chatDirByFreshLog()
-      return fresh ? { chatDir: fresh, source: 'log-fresh' } : null
-    }
-    const byFd = chatDirByProcFd()
-    if (byFd) return { chatDir: byFd, source: 'proc-fd' }
     const byScan = chatDirByPidScan()
     return byScan ? { chatDir: byScan, source: 'pid-scan' } : null
   }
@@ -359,21 +300,23 @@ function createBinding({
   }
 
   function bind(chatDir) {
-    sticky = chatDir
+    current = chatDir
     // A host with no process table cannot be asked which chat this pane bound,
     // so publish it for `doctor`. Hosts that can be asked need no file.
     if (!platform.seesProcessTable) publish(chatDir)
   }
 
   function release() {
-    sticky = ''
     if (platform.seesProcessTable) return
     try {
-      fs.unlinkSync(stateFile)
+      const owner = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      if (owner.watcherPid === process.pid) fs.unlinkSync(stateFile)
     } catch {}
   }
 
   return {
+    get pids() { return [...activePids].filter((pid) => pid !== launcherPid) },
+    get writerAlive() { return currentWriter > 0 && platform.pidAlive(currentWriter) },
     chatDirFor,
     refresh,
     owns,

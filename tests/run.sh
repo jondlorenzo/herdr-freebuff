@@ -25,6 +25,7 @@ node --check "$ROOT/scripts/platform/windows.js"
 
 exec node --test --test-concurrency=1 \
   "$HERE/watcher.test.js" \
+  "$HERE/turns.test.js" \
   "$HERE/register-pane.test.js" \
   "$HERE/new-task.test.js" \
   "$HERE/platform.test.js" \

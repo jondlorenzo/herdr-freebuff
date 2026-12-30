@@ -19,11 +19,7 @@ const {
 // Requiring the watcher must not start a loop.
 require(path.join(REPO, 'scripts', 'status-watcher.js'))
 
-// A seam that sees no open files and no other processes, but can still test
-// liveness. Binding then has to use freshness and the chat log, which is what a
-// host without a process table does. Injecting it keeps these assertions on the
-// same path everywhere the suite runs, instead of taking the fd path on Linux
-// and the freshness path on Windows.
+// Model a host that can check ancestry but cannot inspect open files.
 const blindSeam = {
   name: 'blind',
   seesOpenFiles: false,
@@ -32,7 +28,7 @@ const blindSeam = {
   descendants: () => new Set(),
 }
 
-const PANE = 'w1:pA'
+const PANE = `w${process.pid}:pA`
 
 function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-bind-')))
@@ -164,7 +160,7 @@ test('binding ignores a chat written before this watcher started', (t) => {
   const early = box.binding({ bornAt: Date.now() - 60 * 1000 })
   assert.equal(early.resolve().chatDir, fresh)
   assert.notEqual(early.resolve().chatDir, stale)
-  assert.equal(early.resolve().source, 'log-fresh')
+  assert.equal(early.resolve().source, 'pid-scan')
 
   const late = box.binding({ bornAt: Date.now() + 60 * 1000 })
   assert.equal(late.resolve(), null)
@@ -183,7 +179,7 @@ test('binding picks the newest fresh chat when two appeared', (t) => {
   assert.notEqual(first, second)
 })
 
-test('a claim on a recycled pid needs the writer to still be alive', (t) => {
+test('a fresh log from a live process needs proof of ancestry', (t) => {
   const box = sandbox(t)
   const child = liveChild()
   t.after(() => child.kill())
@@ -193,8 +189,82 @@ test('a claim on a recycled pid needs the writer to still be alive', (t) => {
   // the case the binding has to resolve from the log.
   const binding = box.binding({ bornAt: Date.now() - 60 * 1000 })
   assert.equal(binding.owns(child.pid), false)
+  assert.equal(binding.resolve(), null)
+  assert.equal(binding.owns(child.pid), false)
+  const own = box.binding({ bornAt: 0, platform: { ...blindSeam, descendants: () => [child.pid] } })
+  assert.equal(own.resolve().chatDir, dir)
+  assert.equal(own.owns(child.pid), true)
+})
+
+test('Windows snapshot follows wrappers and excludes siblings and the watcher', () => {
+  const rows = `10002 10001\r\n10003 10002\r\n10004 9999\r\n${process.pid} 10001\r\n10005 ${process.pid}`
+  assert.deepEqual([...windows.childPids(10001, rows)], [10002, 10003])
+})
+
+test('Windows resolves the actual child process through CIM', { skip: process.platform !== 'win32' }, (t) => {
+  const child = liveChild()
+  t.after(() => child.kill())
+  assert.ok(windows.descendants(process.pid).has(child.pid))
+})
+
+test('simultaneous launches cannot adopt another project or pane; a new chat follows its writer', (t) => {
+  const box = sandbox(t)
+  const a = liveChild()
+  const b = liveChild()
+  t.after(() => { a.kill(); b.kill() })
+  const first = box.make('first', { pid: a.pid })
+  const second = box.make('second', { pid: b.pid })
+  const other = chat({ ...box, projectName: 'other' }, 'foreign', { pid: a.pid })
+  const future = new Date(Date.now() + 10000)
+  fs.utimesSync(path.join(other, 'log.jsonl'), future, future)
+  let probes = 0
+  const watcher = (child) => box.binding({
+    bornAt: 0,
+    platform: { ...blindSeam, descendants: () => { probes++; return [child.pid] } },
+  })
+  const one = watcher(a)
+  const two = watcher(b)
+  assert.equal(one.resolve().chatDir, first)
+  assert.equal(two.resolve().chatDir, second)
+  const next = box.make('new', { pid: a.pid })
+  fs.utimesSync(path.join(next, 'log.jsonl'), future, future)
+  assert.equal(one.resolve().chatDir, next)
+  assert.equal(two.resolve().chatDir, second)
+  assert.equal(probes, 2)
+})
+
+test('a nested pid in logged data is not evidence of a chat writer', (t) => {
+  const box = sandbox(t)
+  const dir = box.make('no-writer')
+  fs.writeFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ data: { pid: process.pid } }) + '\n')
+  assert.equal(box.binding({ bornAt: 0 }).resolve(), null)
+})
+
+test('a live writer stays bound when its wrapper exits', (t) => {
+  const box = sandbox(t)
+  const child = liveChild()
+  t.after(() => child.kill())
+  const dir = box.make('chat', { pid: child.pid })
+  const platform = { ...blindSeam, descendants: () => [child.pid] }
+  const binding = box.binding({ platform, bornAt: 0 })
   assert.equal(binding.resolve().chatDir, dir)
+  platform.descendants = () => []
+  binding.refresh(true)
   assert.equal(binding.owns(child.pid), true)
+  assert.equal(binding.resolve().chatDir, dir)
+})
+
+test('two Herdr sessions can publish the same pane id independently', (t) => {
+  const box = sandbox(t)
+  for (const socketPath of ['east', 'west']) {
+    const binding = box.binding({ socketPath })
+    t.after(() => binding.release())
+    binding.bind(box.make(socketPath))
+  }
+  for (const socketPath of ['east', 'west']) {
+    const entry = readPublished({ ...box, platform: blindSeam, paneId: PANE, socketPath })
+    assert.equal(path.basename(entry.chatDir), socketPath)
+  }
 })
 
 test('a binding whose writer exited is not kept', (t) => {

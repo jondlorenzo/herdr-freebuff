@@ -2,12 +2,46 @@
 
 // Windows implementation of the platform seam.
 //
-// Windows offers no cheap process tree: the only complete answer is a CIM
-// query, which measured 370-560ms and would run on every 500ms poll, so the
-// watcher does not attempt one. It binds to the chat log written after it
-// started and treats the launcher pid it was given as its only tree.
+// A CIM snapshot can take longer than a poll. Only request one when
+// looking for a new writer, and bound retries on restricted hosts.
 
 const path = require('path')
+const { execFileSync } = require('child_process')
+
+function childPids(root, rows) {
+  const children = new Map()
+  for (const line of rows.split(/\r?\n/)) {
+    const [pid, parent] = line.trim().split(/\s+/).map(Number)
+    if (!pid || !parent || pid === process.pid) continue
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(pid)
+  }
+  const found = new Set()
+  const queue = [root]
+  for (const parent of queue) {
+    for (const pid of children.get(parent) || []) {
+      if (pid === root || found.has(pid)) continue
+      found.add(pid)
+      queue.push(pid)
+    }
+  }
+  return found
+}
+
+let retryAfter = 0
+function descendants(root) {
+  if (process.platform !== 'win32' || !Number.isSafeInteger(root) || root <= 0) return new Set()
+  if (Date.now() < retryAfter) return new Set()
+  try {
+    const rows = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+    ], { timeout: 3000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    return childPids(root, rows)
+  } catch {
+    retryAfter = Date.now() + 30000
+    return new Set()
+  }
+}
 
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -40,9 +74,8 @@ module.exports = {
   seesOpenFiles: false,
   seesProcessTable: false,
   pidAlive,
-  descendants() {
-    return new Set()
-  },
+  childPids,
+  descendants,
   fdTargets() {
     return []
   },

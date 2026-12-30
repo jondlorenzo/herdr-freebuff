@@ -64,8 +64,7 @@ $env:FREEBUFF_SESSION_START_SOURCE = $startSource
 
 if ($node -and (Test-Path -LiteralPath $watcher -PathType Leaf) -and (Test-InHerdr) -and $PaneId) {
   # $PID is this launcher, which outlives Freebuff: the watcher stops when the
-  # pane closes. It binds the chat log written after it starts, because Windows
-  # offers no process tree cheap enough to poll.
+  # pane closes. The watcher checks log writers against this process tree.
   $watcherArgs = '"{0}" {1} "{2}" "{3}"' -f $watcher, $PID, $PaneId, $startChatId
   Start-Process -FilePath $node -ArgumentList $watcherArgs -NoNewWindow | Out-Null
 }

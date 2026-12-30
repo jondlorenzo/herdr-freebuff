@@ -25,8 +25,8 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
   let seq = 0
 
   function nextSeq() {
-    if (seq === 0) seq = Date.now() * 1000
-    return ++seq
+    seq = Math.max(seq + 1, Date.now() * 1000)
+    return seq
   }
 
   function execHerdr(args, options, callback) {
@@ -34,7 +34,7 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
     return execFile(
       command.file,
       command.args,
-      { ...options, ...command.options },
+      { timeout: 2000, ...options, ...command.options },
       callback,
     )
   }
@@ -59,25 +59,49 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
     return args
   }
 
-  function report(state, message) {
-    if (!env || !paneId) return
-    execHerdr(reportArgs(state, message), {}, (err) => {
-      if (err) debug('report-agent failed:', err.message)
+  // Herdr shares a sequence counter across state and session updates.
+  // Sending two commands concurrently can silently discard the earlier one.
+  const states = []
+  let session
+  let busy = false
+  let retryState
+  let retrySession
+  let backoff = 250
+
+  function flush() {
+    if (busy || retryState || (!states.length && (!session || retrySession))) return
+    const state = states.shift()
+    const pending = state || session
+    if (!state) session = null
+    busy = true
+    execHerdr(pending(), {}, (err) => {
+      busy = false
+      if (err) {
+        debug('Herdr report failed:', err.message)
+        // Retry the latest value only. A newer transition supersedes it.
+        if (state && !states.length) states.push(state)
+        if (!state && !session) session = pending
+        const timer = setTimeout(() => {
+          if (state) retryState = null
+          else retrySession = null
+          flush()
+        }, backoff)
+        if (state) retryState = timer
+        else retrySession = timer
+        backoff = Math.min(5000, backoff * 2)
+        flush()
+      } else {
+        backoff = 250
+        flush()
+      }
     })
   }
 
-  function reportSync(state, message) {
-    if (!env || !paneId) return false
-    try {
-      execHerdrSync(reportArgs(state, message), {
-        timeout: 2000,
-        stdio: 'ignore',
-      })
-      return true
-    } catch (err) {
-      debug('report-agent failed:', err.message)
-      return false
-    }
+  function report(state, message) {
+    if (!env || !paneId) return
+    if (retryState || states.length >= 8) states.length = 0
+    states.push(() => reportArgs(state, message))
+    flush()
   }
 
   function resumeArgv(chatId) {
@@ -87,7 +111,7 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
 
   function reportSession(chatId, chatDir, startSource, first) {
     if (!env || !paneId) return
-    const args = [
+    session = () => [
       'pane', 'report-agent-session', paneId,
       '--source', 'freebuff',
       '--agent', 'freebuff',
@@ -95,11 +119,9 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
       '--agent-session-id', chatId,
       '--agent-session-path', chatDir,
       '--session-start-source', first ? startSource : 'resume',
+      ...resumeArgv(chatId),
     ]
-    args.push(...resumeArgv(chatId))
-    execHerdr(args, {}, (err) => {
-      if (err) debug('report-agent-session failed:', err.message)
-    })
+    flush()
   }
 
   function release() {
@@ -122,7 +144,7 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
   function readPaneText(callback) {
     if (!env || !paneId) return callback(false, '')
     execHerdr(
-      ['pane', 'read', paneId, '--source', 'visible', '--lines', String(SCREEN_LINES)],
+      ['pane', 'read', paneId, '--source', 'detection', '--lines', String(SCREEN_LINES), '--format', 'text'],
       { maxBuffer: 1024 * 1024 },
       (err, stdout) => callback(!err, err ? '' : String(stdout || '')),
     )
@@ -130,7 +152,6 @@ function createHerdr({ platform, bin, paneId, env, pluginRoot, debug = () => {} 
 
   return {
     report,
-    reportSync,
     reportSession,
     release,
     readPaneText,

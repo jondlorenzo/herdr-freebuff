@@ -5,11 +5,11 @@
 // Freebuff writes two files. `log.jsonl` records turn start and end and is
 // written synchronously. `chat-messages.json` is the checkpoint that carries
 // ask_user blocks and the interruption marker, and it is authoritative for
-// blocked state; the pane screen is only a fallback for when the checkpoint is
-// missing or unreadable.
+// blocked state. An active turn can wait for an answer without updating the
+// checkpoint, so also check the visible question header during a quiet turn.
 //
-// The caller sees three moves: `begin()` for the first report, `bind(dir)` when
-// the binding names a chat, and `tick()` on every poll. Emitted reports go
+// The caller uses `bind(dir)` when the binding names a chat and `tick()` on
+// file changes and periodic polls. Emitted reports go
 // through `emit`, so this module never learns how a state reaches Herdr.
 
 const fs = require('fs')
@@ -32,23 +32,29 @@ function readTail(file, maxBytes) {
 }
 
 function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
+  const started = Date.now()
   let chatDir = ''
   let reportedState = ''
   let turnActive = false
   let openAskUser = false
   let interrupted = false
 
-  let checkpointMtime = 0
+  let checkpointKey = ''
+  let checkpointValid = false
   let checkpointRevision = 0
   let lastScreenFallback = 0
+  let readingScreen = false
+  let screenBlocked = false
+  let lastActivity = 0
 
-  const tailers = new Map()
+  let tailer
   let boundLogExisted = false
   let boundLogSize = 0
 
   /* ------------------------------- State --------------------------------- */
 
   function deriveState() {
+    if (!chatDir) return 'unknown'
     if (openAskUser && !interrupted) return 'blocked'
     if (turnActive) return 'working'
     return 'idle'
@@ -62,24 +68,20 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
   }
 
   function blocksHaveOpenAskUser(blocks) {
-    if (!Array.isArray(blocks)) return false
-    for (const block of blocks) {
+    const remaining = [...blocks]
+    while (remaining.length) {
+      const block = remaining.pop()
       if (!block) continue
       if (block.type === 'ask-user') {
         if (block.answers === undefined && block.skipped !== true) return true
         continue
       }
       if (block.type === 'tool' && block.toolName === 'ask_user') return true
+      if (block.type === 'agent' && Array.isArray(block.blocks)) {
+        for (const child of block.blocks) remaining.push(child)
+      }
     }
     return false
-  }
-
-  function blocksHaveInterruption(blocks) {
-    try {
-      return JSON.stringify(blocks).includes('[response interrupted]')
-    } catch {
-      return false
-    }
   }
 
   function readCheckpoint(dir) {
@@ -93,7 +95,7 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
 
     let messages
     try {
-      messages = JSON.parse(text.slice(text.indexOf('[')))
+      messages = JSON.parse(text)
     } catch {
       return null
     }
@@ -101,30 +103,35 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
 
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const message = messages[i]
-      if (!message || message.variant !== 'ai') continue
+      if (message?.variant === 'user') break
+      if (message?.variant !== 'ai') continue
+      const blocks = Array.isArray(message.blocks) ? message.blocks : []
       return {
-        openAskUser: blocksHaveOpenAskUser(message.blocks),
-        interrupted: blocksHaveInterruption(message.blocks),
+        openAskUser: blocksHaveOpenAskUser(blocks),
+        interrupted: blocks.some((block) => block?.type === 'text' &&
+          String(block.content).includes('[response interrupted]')),
       }
     }
     return { openAskUser: false, interrupted: false }
   }
 
   function screenShowsAskUser(text) {
-    return text.includes('Some questions for you')
+    return /^[ \t╭─│┌]*Some questions for you[ \t─╮│┐]*$/m.test(text)
   }
 
   function screenFallback() {
     const now = Date.now()
-    if (now - lastScreenFallback < screenFallbackMs) return
+    if (readingScreen || now - lastScreenFallback < screenFallbackMs) return
+    readingScreen = true
     lastScreenFallback = now
     const revision = checkpointRevision
     readPaneText((ok, text) => {
+      readingScreen = false
       if (!ok) return
       // A checkpoint that arrived while the pane was being read is newer and
       // authoritative; do not let the stale screen result overwrite it.
       if (revision !== checkpointRevision) return
-      openAskUser = screenShowsAskUser(text)
+      screenBlocked = openAskUser = screenShowsAskUser(text)
       deriveAndReport(openAskUser ? 'Waiting for ask_user' : null)
     })
   }
@@ -135,20 +142,29 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
     try {
       stat = fs.statSync(file)
     } catch {
-      screenFallback()
+      checkpointKey = ''
+      checkpointValid = false
+      if (turnActive || openAskUser || !lastScreenFallback) screenFallback()
       return
     }
-    if (stat.mtimeMs === checkpointMtime) return
-    checkpointMtime = stat.mtimeMs
+    const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+    if (key === checkpointKey) {
+      if ((!checkpointValid && (turnActive || openAskUser)) || screenBlocked || (turnActive && !openAskUser &&
+          Date.now() - lastActivity >= 1000)) screenFallback()
+      return
+    }
+    checkpointKey = key
     checkpointRevision += 1
 
-    const checkpoint = readCheckpoint(dir)
+    const checkpoint = stat.size <= CHECKPOINT_TAIL_BYTES && readCheckpoint(dir)
+    checkpointValid = Boolean(checkpoint)
     if (!checkpoint) {
       screenFallback()
       return
     }
 
     openAskUser = checkpoint.openAskUser
+    screenBlocked = false
     interrupted = checkpoint.interrupted
     if (interrupted) turnActive = false
     deriveAndReport(openAskUser && !interrupted ? 'Waiting for ask_user' : null)
@@ -165,23 +181,26 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
       return
     }
 
-    let tailer = tailers.get(dir)
+    if (tailer && tailer.ino !== stat.ino) {
+      tailer = null
+      boundLogExisted = false
+    }
     if (!tailer) {
       const replay = boundLogExisted && boundLogSize > 0
       const start = replay ? Math.max(0, stat.size - INITIAL_LOG_TAIL_BYTES) : 0
       tailer = {
+        ino: stat.ino,
         offset: start,
         lineBuffer: '',
         initial: replay,
         skipPartial: start > 0,
       }
-      tailers.set(dir, tailer)
     }
 
     if (stat.size < tailer.offset) {
       tailer.offset = 0
       tailer.lineBuffer = ''
-      tailer.initial = true
+      tailer.initial = false
       tailer.skipPartial = false
     }
     if (stat.size === tailer.offset) {
@@ -195,8 +214,9 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
     try {
       const fd = fs.openSync(file, 'r')
       try {
-        buffer = Buffer.alloc(stat.size - tailer.offset)
-        fs.readSync(fd, buffer, 0, buffer.length, tailer.offset)
+        buffer = Buffer.alloc(Math.min(stat.size - tailer.offset, INITIAL_LOG_TAIL_BYTES))
+        const read = fs.readSync(fd, buffer, 0, buffer.length, tailer.offset)
+        buffer = buffer.subarray(0, read)
       } finally {
         fs.closeSync(fd)
       }
@@ -204,13 +224,12 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
       return
     }
 
-    tailer.offset = stat.size
+    tailer.offset += buffer.length
     let chunk = tailer.lineBuffer + buffer.toString('utf8')
 
     if (tailer.skipPartial) {
       const newline = chunk.indexOf('\n')
       if (newline < 0) {
-        tailer.lineBuffer = chunk
         return
       }
       chunk = chunk.slice(newline + 1)
@@ -219,11 +238,20 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
 
     const lines = chunk.split('\n')
     tailer.lineBuffer = lines.pop() || ''
+    if (tailer.lineBuffer.length > INITIAL_LOG_TAIL_BYTES) {
+      tailer.lineBuffer = ''
+      tailer.skipPartial = true
+    }
 
     for (const line of lines) {
       if (!line.trim()) continue
-      const changed = handleLogLine(line)
-      if (changed && !tailer.initial) deriveAndReport()
+      const changed = handleLogLine(line, tailer.initial)
+      if (changed) {
+        checkpointRevision += 1
+        lastActivity = Date.now()
+        screenBlocked = false
+        if (!tailer.initial) deriveAndReport()
+      }
     }
 
     if (tailer.initial) {
@@ -232,7 +260,7 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
     }
   }
 
-  function handleLogLine(line) {
+  function handleLogLine(line, replay) {
     let entry
     try {
       entry = JSON.parse(line)
@@ -240,14 +268,17 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
       return false
     }
 
-    const pid = Number(entry.pid)
-    if (!Number.isInteger(pid) || pid <= 0) return false
+    const pid = entry?.pid
+    if (!Number.isInteger(pid) || pid <= 0 || typeof entry.msg !== 'string') return false
+
+    // A short first turn can start and finish before process discovery.
+    // Report it in order, while keeping older history quiet on restore.
+    if (replay && Date.parse(entry.timestamp) >= started && binding.owns(pid)) tailer.initial = false
 
     // The log can contain lines from older processes and other panes.
-    if (!binding.owns(pid)) return false
-
-    const message = String(entry.msg || '')
-    if (message.startsWith('[send-message] Sending message')) {
+    const message = entry.msg
+    if (message.startsWith('[send-message] Sending message') || /^Start agent .+ step \d+/.test(message)) {
+      if (!binding.owns(pid)) return false
       turnActive = true
       openAskUser = false
       interrupted = false
@@ -255,26 +286,16 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
     }
     if (
       message === 'Main prompt finished' ||
-      message.startsWith('[chat-runtime] Freebuff session over')
+      message === '[send-message] Ignoring error after abort' ||
+      message === '[send-message] Chain still in progress after try/catch, forcing reset'
     ) {
+      if (!binding.owns(pid)) return false
       turnActive = false
-      return true
-    }
-    if (message.startsWith('Start agent ') && / step \d+/.test(message)) {
-      turnActive = true
       openAskUser = false
-      interrupted = false
       return true
     }
-    if (
-      message.startsWith('End agent ') &&
-      entry.data &&
-      entry.data.shouldEndTurn === true
-    ) {
-      turnActive = false
-      return true
-    }
-    if (message.includes('[response interrupted]')) {
+    // An individual agent ending its step can leave the parent running.
+    if (message === '[response interrupted]' && binding.owns(pid)) {
       turnActive = false
       interrupted = true
       return true
@@ -284,19 +305,18 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
 
   /* -------------------------------- Moves -------------------------------- */
 
-  function begin() {
-    if (emit('idle', 'Freebuff starting', { sync: true })) reportedState = 'idle'
-  }
-
   function bind(next) {
     chatDir = next
     turnActive = false
     openAskUser = false
     interrupted = false
-    checkpointMtime = 0
+    checkpointKey = ''
+    checkpointValid = false
     checkpointRevision += 1
     lastScreenFallback = 0
-    tailers.delete(next)
+    screenBlocked = false
+    tailer = null
+    if (!next) return
 
     // If the log is created or first written after binding, those lines are
     // live events, not replay history. Without this distinction a fast first
@@ -321,7 +341,6 @@ function createTurns({ binding, readPaneText, screenFallbackMs = 5000, emit }) {
   }
 
   return {
-    begin,
     bind,
     tick,
     get chatDir() {
