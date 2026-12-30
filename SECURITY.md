@@ -11,8 +11,9 @@ minimal reproduction with synthetic data.
 
 ## Scope
 
-This project supports Linux, macOS, and Windows. The validated target is Herdr
-0.9.5 with Freebuff 0.2.36; other Freebuff 0.2.x releases are best-effort. The plugin must never
+This project targets Herdr 0.9.5 and Freebuff 0.2.x on Linux, macOS and Windows.
+See the [compatibility table](README.md#compatibility-and-troubleshooting)
+for the checks performed on each platform. The plugin must never
 replace the Freebuff launcher, install a global PATH wrapper, or send prompt
 content in a Herdr notification.
 

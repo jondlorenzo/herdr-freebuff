@@ -1,38 +1,63 @@
-# herdr-freebuff
+# Freebuff in Herdr
+
+See which [Freebuff](https://freebuff.com) pane needs an answer while you work
+in another tab. This unofficial [Herdr](https://herdr.dev) plugin puts each
+pane in the Agents sidebar, reports its state to `herdr agent wait`, and gives
+Herdr a command to reopen the conversation after a restart.
 
 [![CI](https://github.com/jondlorenzo/herdr-freebuff/actions/workflows/ci.yml/badge.svg)](https://github.com/jondlorenzo/herdr-freebuff/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/jondlorenzo/herdr-freebuff)](https://github.com/jondlorenzo/herdr-freebuff/releases)
 [![License: MIT](https://img.shields.io/github/license/jondlorenzo/herdr-freebuff)](LICENSE)
 
-Run [Freebuff](https://freebuff.com) in a [Herdr](https://herdr.dev) pane and let
-Herdr see it: `idle` / `working` / `blocked` in the sidebar, native
-notifications, `herdr agent wait`, and the same conversation back after a
-restart.
+![The export pane goes from idle to working, pauses for a question, resumes and returns to idle. The docs pane stays idle.](docs/pane-states.gif)
 
-| Started by hand in a pane | Opened by the plugin | Pane beside it closed |
-|---|---|---|
-| ![Freebuff in a plain Herdr pane, agents list empty](docs/screenshots/01-plain-pane-no-agent.png) | ![Freebuff in a plugin pane beside a shell, listed under agents](docs/screenshots/02-plugin-pane-registered.png) | ![Freebuff alone in a tab, still listed under agents](docs/screenshots/03-extra-pane-closed.png) |
-| Herdr has no kind for `freebuff`, so it lists nothing. | The plugin reports the pane, and the sidebar carries its state. | Closing the other pane leaves the entry in place. |
+Illustrated replay of the [two-pane test](tests/herdr-smoke.js). The test
+uses a real Herdr server and synthetic Freebuff events. [See the terminal screenshots](#what-changes-in-herdr).
 
-## Install
+## Open your first pane
 
-Two commands, no configuration:
+Start with the Herdr terminal app (0.9.5 or later), Freebuff 0.2.x and
+Node.js 22+. Run these commands from a shell in Herdr, in the directory
+where you want Freebuff to work:
 
 ```sh
 herdr plugin install jondlorenzo/herdr-freebuff
 herdr plugin pane open --plugin jondlorenzo.freebuff --entrypoint task
 ```
 
-The pane starts in the directory you invoke it from, and `--cwd <dir>` starts it
-elsewhere. Add `--ref v0.3.0` to pin the release. There is no setup step, `PATH`
-change, or launcher replacement.
+On Windows, use `--entrypoint task-windows`. On WSL2, run all three programs
+in the same distro. To choose another project, add `--cwd <directory>` to
+the second command. To reopen your last chat in this project, replace `task`
+with `resume-last` or `resume-last-windows`.
 
-On Windows use `--entrypoint task-windows`. Herdr 0.9.5 rejects a manifest that
-repeats an id, so every Windows entry carries a `-windows` suffix, and `task`
-there fails with `platform_unsupported`.
+Look for `freebuff` under **Agents**. Send a task in the new pane, then run
+`herdr agent list` in your original shell. Use the pane ID from that list to
+wait for a question:
 
-For a key instead of the second command, add this to
-`~/.config/herdr/config.toml`:
+```sh
+herdr agent wait w1:p2 --until blocked --timeout 60000
+```
+
+That waits up to a minute. A task that finishes without a question will
+time out. To wait for a question **or** completion, run
+`herdr agent wait w1:p2 --timeout 60000` once the pane is working.
+
+| State | What it means |
+|---|---|
+| `working` | Freebuff started a turn. A helper finishing its own step leaves the parent working. |
+| `blocked` | Freebuff has an unanswered `ask_user` question. Switch to the pane to answer. |
+| `idle` | The chat is ready, or the turn ended or was interrupted. Herdr may display an unseen completion as `done`. |
+| `unknown` | The watcher has yet to identify the chat, or you registered the pane by hand. |
+
+Herdr controls notifications and session restore. If you want Herdr to
+reopen conversations automatically, check `resume_agents_on_restore` in
+your Herdr settings. Freebuff may assign the resumed conversation a new
+chat ID.
+
+### Open a pane with a key
+
+Add this to `~/.config/herdr/config.toml`. On Windows, change `new-task`
+to `new-task-windows`.
 
 ```toml
 [[keys.command]]
@@ -42,15 +67,14 @@ command = "jondlorenzo.freebuff.new-task"
 description = "Freebuff: new task"
 ```
 
-Then run `herdr server reload-config` and restart the client (`prefix+q`, then
-`herdr`). If the key does nothing, check that Herdr receives the prefix with
-`prefix+?`; editors that bind `ctrl+b` swallow it first. A second prefix goes in
-`[keys]`, above any `[[keys.command]]`, as `prefix = ["ctrl+b", "ctrl+space"]`.
+Run `herdr server reload-config`, then reopen the client. The shortcut
+starts Freebuff in the focused pane's directory. If the key does nothing,
+try `prefix+?` to check whether Herdr receives your prefix.
 
 ### Upgrading to 0.3.0
 
 Earlier versions shared `freebuff.integration` with TheMetalStorm's plugin.
-Herdr kept whichever you installed last. This version uses
+Herdr kept whichever you installed last. Since 0.3.0 this plugin uses
 `jondlorenzo.freebuff`, so you can keep both. Run `herdr plugin list` first
 and check the source of `freebuff.integration`.
 
@@ -69,129 +93,109 @@ before updating the checkout, then `herdr plugin link /path/to/herdr-freebuff`.
 If you bound `prefix+f`, change its `command` to `jondlorenzo.freebuff.new-task`
 and reload as above. Freebuff keeps your chats separately.
 
-## Requirements
+## What changes in Herdr
 
-- Herdr 0.9.5: the `herdr` TUI, not `herdr-app`/`herdr-core`, and
-  `min_herdr_version` refuses older releases. The app's agent list holds only
-  programs that emit [OSC 7501](https://herdr.dev/core), which Freebuff does not.
-- Freebuff 0.2.36, validated. Other 0.2.x releases are best-effort.
-- Linux, WSL2, macOS, or Windows 10+. On WSL2, both must run in the same distro.
-  macOS passes CI but has not been walked by hand against a real pane.
-- Node.js 22+ runs the watcher. Without it the pane starts but stays `unknown`,
-  and `doctor` exits.
+| Run `freebuff` in a shell | Open a plugin pane | Close the neighboring shell |
+|---|---|---|
+| ![No Freebuff entry in Agents](docs/screenshots/01-plain-pane-no-agent.png) | ![Freebuff appears under Agents beside the shell](docs/screenshots/02-plugin-pane-registered.png) | ![The Freebuff entry remains in the tab](docs/screenshots/03-extra-pane-closed.png) |
 
-## Use
+Herdr 0.9.5 has a fixed list of built-in agent kinds. If you already
+started Freebuff in a shell, **Freebuff: register this pane** adds a
+static `unknown` entry for the focused pane. Use a plugin pane for live
+tracking. [Herdr discussion #4832](https://github.com/herdrdev/herdr/discussions/4832)
+covers automatic detection.
 
-- State: `idle`, `working`, and `blocked` per pane, read from Freebuff's chat
-  checkpoint and log.
-- Notifications and `herdr agent wait`: Herdr's own, driven by the reported
-  state.
-- Session restore: reports the chat ID, path, and resume command, which Herdr
-  runs after a restart.
-- Entrypoints: `task` for a new session, `resume-last` for the previous one.
-- Actions: `doctor` and `register-pane`, described below.
+For a self-reported agent, Herdr 0.9.5 supports `agent list` and `agent wait`.
+Type directly in the pane to send a prompt or answer a question. The
+`agent prompt`, `agent send-keys`, `agent start --kind` and `agent explain`
+commands require built-in support.
 
-Each pane binds its own chat by process tree, so two panes in one project stay
-independent. Windows has no process table cheap enough to poll, so a pane there
-binds the log written after it launched, and `doctor` says which evidence named
-the chat.
+## How tracking works
 
-Tested in the suite: state transitions, two-pane isolation, resume arguments,
-`doctor`. Walked by hand: a server restart reopened the pane on the previous
-conversation, and Freebuff opened a fresh chat directory, so the chat ID changes
-while the conversation continues. A notification firing was not observed; Herdr
-sends it from the reported state.
+Each plugin pane starts one Node process alongside Freebuff. On Linux and
+macOS it looks for an open `log.jsonl` in the launcher's process tree. If it
+can't see open files, it checks recent log writers in the project against
+the launcher and its descendants. Windows uses a PowerShell process snapshot
+for that check. A newer chat alone can't claim a pane.
 
-### Panes you start yourself
-
-Freebuff typed into a plain pane reports nothing, so Herdr lists it as
-`unknown`. Register it once Freebuff is running:
-
-```sh
-herdr pane report-agent w1:p2 --source freebuff --agent freebuff --state unknown
+```mermaid
+flowchart LR
+    accTitle: How a Freebuff turn reaches Herdr
+    accDescr: The watcher follows the pane's log and checkpoint. It reports state changes to Herdr in order.
+    L["Turn log"] --> W["Pane watcher"]
+    C["Chat checkpoint"] --> W
+    W -->|"State changes"| H["Herdr"]
+    H --> S["Agents sidebar"]
+    H --> A["agent wait"]
 ```
 
-`Freebuff: register this pane` does the same for the focused pane. That entry
-does not follow `working` or `blocked` and goes when the pane closes; a plugin
-pane is what gets live state. Register while Freebuff is in the foreground, and
-let the script's `--seq` stand.
+The watcher listens for file changes and checks again every half second
+in case the filesystem missed an event. It reads new log entries and
+checks `chat-messages.json` for questions and interruptions. If that file
+is missing, unreadable, larger than 24 MiB or hasn't updated during a
+quiet turn, the watcher can check Herdr's terminal text for the Freebuff
+question header. This fallback can take several seconds. Other dialogs,
+including model selection, don't count as `ask_user`.
 
-Herdr identifies an agent from the foreground command and a closed list of
-built-in kinds, and Freebuff is not one, so no manifest or override makes it
-detectable. [Discussion
-#4832](https://github.com/herdrdev/herdr/discussions/4832) tracks the two fixes:
-a built-in kind, or lifecycle hooks in Freebuff.
+The plugin makes no network calls and installs no wrapper. It sends Herdr
+the pane state, a short status message, chat ID, local path and resume
+command. It never sends prompt or response text in a report.
 
-## Limits
+### Measured response time
 
-Self-reported agents get a smaller command surface in Herdr 0.9.5:
+One Linux run with Node 24.22.1, a single watcher and 24 alternating
+`working` and `idle` events:
 
-| Command | Support | Workaround |
-|---|---|---|
-| `herdr agent prompt` | Unavailable | Type into the pane |
-| `herdr agent send-keys` | Unavailable | Send keys to the pane |
-| `herdr agent start --kind` | Unavailable | Use `task` or `resume-last` |
-| `herdr agent explain` | Unavailable | Use `doctor` |
+| Local measurement | v0.3.0 | This checkout |
+|---|---:|---:|
+| Median time from log write to recorded report | 273.5 ms | 18 ms |
+| 95th percentile | 476 ms | 19 ms |
+| Scans of the launcher's open files during 5 seconds idle | 9 | 1 |
 
-`herdr pane send-text` can write into the pane, but it lacks the foreground-agent
-guard, so this plugin does not wrap it. State, notifications, `agent wait`,
-restore, and `doctor` all work.
+Both runs recorded all 24 transitions. [The benchmark](tests/bench.js)
+uses a shell recorder in place of Herdr. It measures watcher latency;
+terminal rendering, model time and notification delivery are outside the
+measurement.
 
-## Windows
+## Compatibility and troubleshooting
 
-PowerShell twins run with `-NoProfile -ExecutionPolicy Bypass`, and the watcher
-is the same Node file. Two limits:
+| Environment | What was checked |
+|---|---|
+| Linux, Herdr 0.9.5, Freebuff 0.2.39 | Real CLI startup and registration. A separate two-pane test exercised `agent wait` with synthetic events. |
+| Linux, Node 22 and 24 | Offline tests for chat ownership, state changes, retries, restore arguments and diagnostics. |
+| Herdr 0.9.5, Freebuff 0.2.36 | An earlier release reopened the previous conversation after a server restart. |
+| macOS | CI runs the Unix tests on Intel and Apple silicon. Live panes still need a manual check. |
+| Windows 10+ | CI checks PowerShell syntax, process ancestry and state handling. Live tracking with the new process check still needs a Windows run. |
 
-- A Group Policy that sets execution policy overrides the flag the manifest
-  passes, and the pane closes as soon as it opens. `doctor` prints the policy
-  for every scope.
-- Status reporting needs Node on `PATH`. The npm install of Freebuff brings it; a
-  tarball install may not, and the pane then stays `unknown`.
+If the entry is missing or stays `unknown`, focus the Freebuff pane and
+run **Freebuff: doctor** from Herdr. Check the Node and Freebuff paths,
+the launcher PID and `binding.chatId`. A null chat ID means the plugin
+couldn't establish which chat belongs to that pane. On Windows, check the
+reported execution policies and whether `Get-CimInstance Win32_Process`
+is available. Group Policy can prevent PowerShell from running the launcher.
 
-Verified by hand on Windows 11: pane environment, chat log shape, process
-liveness, TUI input, and a reported `working`. That walk predates the watcher
-split, so a live pane on the current code is unverified; CI covers parsing and
-the binding rules.
-
-## Troubleshooting
-
-`sh scripts/doctor.sh [launcher-pid] [chat-id]` prints the watcher, launcher, and
-child PIDs, the bound chat, and the resume argv; inside Herdr, the `doctor`
-action does this for the focused pane, matching watchers by pane ID and inherited
-`HERDR_SOCKET_PATH`. If a pane has no chat, confirm Freebuff is running in it and
-that `~/.config/manicode/projects/<project>/chats/` holds it; `resume-named`
-refuses a missing chat. On Windows pass the launcher PID, since the session match
-reports `process-table-unavailable`.
+From a checkout, `sh scripts/doctor.sh [launcher-pid] [chat-id]` prints
+the same diagnostics. Redact paths and IDs before sharing output. See
+[SECURITY.md](SECURITY.md) for private reports.
 
 ## Development
 
 ```sh
-herdr plugin link /path/to/herdr-freebuff
-sh tests/run.sh
+sh tests/run.sh          # Offline suite on Linux and macOS
+node tests/herdr-smoke.js # Linux, installed Herdr, isolated test home
+node tests/bench.js       # Local latency and Linux file scan counts
 ```
 
-The tests drive `launch.sh` with a fake launcher and a JSON-recording Herdr
-stub, so the PID binding path runs without Herdr. CI runs Linux, macOS, and
-Windows; `scripts/status-watcher.js` wires `binding.js`, `turns.js`, `herdr.js`,
-and `doctor.js`, one decision each. Fixture rules are in
-[CONTRIBUTING.md](CONTRIBUTING.md), releases in [CHANGELOG.md](CHANGELOG.md), and
-scope in [SECURITY.md](SECURITY.md).
+To compare versions, pass another checkout's path to `node tests/bench.js`.
+For manual testing, `herdr plugin link "$PWD"` links the current checkout
+to your Herdr installation. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+fixture rules and [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## Trust
+Support is best-effort. Changes to Freebuff's log format or Herdr's
+reporting commands can affect tracking.
 
-A shell entrypoint and one Node watcher, both here. No binary, installer, npm
-package, or release asset; no global `PATH` wrapper; no network calls or
-telemetry; no prompt content sent to Herdr.
+## License and credits
 
-## Support
-
-Best-effort and unfunded: no SLA, and this adapter is expected to be
-short-lived, because it tracks two programs it does not control.
-
-## License
-
-MIT. Started from
-[TheMetalStorm/herdr-freebuff-plugin](https://github.com/TheMetalStorm/herdr-freebuff-plugin)
-with the watcher and chat binding from
-[1024ch/herdr-freebuff-plugin](https://github.com/1024ch/herdr-freebuff-plugin);
-see [CREDITS.md](CREDITS.md) and [LICENSE](LICENSE).
+[MIT](LICENSE). Started from [TheMetalStorm/herdr-freebuff-plugin](https://github.com/TheMetalStorm/herdr-freebuff-plugin)
+with the watcher and chat binding from [1024ch/herdr-freebuff-plugin](https://github.com/1024ch/herdr-freebuff-plugin).
+See [CREDITS.md](CREDITS.md).

@@ -1,6 +1,6 @@
 id = "jondlorenzo.freebuff"
 name = "Freebuff"
-version = "0.3.0"
+version = "0.4.0"
 min_herdr_version = "0.9.5"
 description = "Launch Freebuff inside Herdr with live agent status, notifications, chat binding, and session restore."
 platforms = ["linux", "macos", "windows"]
@@ -89,8 +89,7 @@ command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
 # for a kind that already exists in that enum, and local overrides
 # (`~/.config/herdr/agent-detection/<agent>.toml`) cannot add a kind. Freebuff
 # is not in the enum, so no manifest can make Herdr recognise it. Automatic
-# detection needs an upstream Herdr change; see the README section "Why this is
-# manual".
+# detection needs an upstream Herdr change; see "What changes in Herdr".
 [[actions]]
 id = "register-pane"
 title = "Freebuff: register this pane"

@@ -3,6 +3,20 @@
 Notable changes to `herdr-freebuff`. Versions match `version` in
 `herdr-plugin.toml` and use [semantic versioning](https://semver.org/).
 
+## 0.4.0 (unreleased)
+
+- Listen for chat file changes, keep polling as a fallback and spend less
+  time scanning open files while a pane is idle.
+- Follow the log that Freebuff opens after a named restore. Check writer
+  ancestry on Windows and keep diagnostics separate across Herdr sessions.
+  An unresolved pane reports `unknown`.
+- Recognize nested questions and recheck a stalled or unreadable checkpoint.
+  A helper finishing its step no longer ends the parent turn.
+- Send state and session updates in sequence, retry transient failures and
+  recover after manual registration advances the pane's sequence number.
+- Add a two-pane Linux smoke test, a repeatable benchmark and an illustrated
+  walkthrough in the README.
+
 ## 0.3.0 — 2026-12-30
 
 - Change the plugin id to `jondlorenzo.freebuff` so installing this plugin
