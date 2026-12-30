@@ -3,6 +3,12 @@
 Notable changes to `herdr-freebuff`. Versions match `version` in
 `herdr-plugin.toml` and use [semantic versioning](https://semver.org/).
 
+## 0.3.0 — 2026-12-30
+
+- Change the plugin id to `jondlorenzo.freebuff` so installing this plugin
+  no longer replaces TheMetalStorm's `freebuff.integration`. Existing installs
+  and keybindings need a [one-time update](README.md#upgrading-to-030).
+
 ## 0.2.2 — 2026-11-18
 
 - Documentation only. The README leads with screenshots, install, use, and

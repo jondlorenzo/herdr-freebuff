@@ -26,7 +26,7 @@ $candidates
 EOF
 
 exec "$HERDR" plugin pane open \
-  --plugin freebuff.integration \
+  --plugin jondlorenzo.freebuff \
   --entrypoint task \
   --placement split \
   --focus \

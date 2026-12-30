@@ -59,7 +59,7 @@ const open = (cwd) => [
   'pane',
   'open',
   '--plugin',
-  'freebuff.integration',
+  'jondlorenzo.freebuff',
   '--entrypoint',
   'task',
   '--placement',
@@ -152,6 +152,8 @@ test('the new-task action runs this script against the declared pane', () => {
 
   const script = fs.readFileSync(SCRIPT, 'utf8')
   assert.ok(script.includes(`--plugin ${pluginId}`), 'script opens this plugin')
+  const windowsScript = fs.readFileSync(path.join(REPO, 'scripts/windows/new-task.ps1'), 'utf8')
+  assert.ok(windowsScript.includes(`--plugin ${pluginId}`), 'Windows script opens this plugin')
   assert.ok(script.includes('--entrypoint task'), 'script opens the task pane')
   assert.ok(script.includes('--cwd'), 'script passes the directory through')
 })
