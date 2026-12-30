@@ -54,7 +54,7 @@ function scriptExists(relative) {
 }
 
 test('the manifest keeps one identity and one version', () => {
-  assert.equal(topLevel('id'), 'freebuff.integration')
+  assert.equal(topLevel('id'), 'jondlorenzo.freebuff')
   assert.equal(topLevel('name'), 'Freebuff')
   assert.equal(topLevel('min_herdr_version'), '0.9.5')
   const version = topLevel('version')

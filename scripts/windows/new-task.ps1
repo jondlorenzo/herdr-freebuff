@@ -28,7 +28,7 @@ foreach ($candidate in $candidates) {
 }
 
 & $HerdrBin plugin pane open `
-  --plugin freebuff.integration `
+  --plugin jondlorenzo.freebuff `
   --entrypoint task `
   --placement split `
   --focus `

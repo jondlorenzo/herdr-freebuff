@@ -20,11 +20,11 @@ Two commands, no configuration:
 
 ```sh
 herdr plugin install jondlorenzo/herdr-freebuff
-herdr plugin pane open --plugin freebuff.integration --entrypoint task
+herdr plugin pane open --plugin jondlorenzo.freebuff --entrypoint task
 ```
 
 The pane starts in the directory you invoke it from, and `--cwd <dir>` starts it
-elsewhere. Add `--ref v0.2.2` to pin the release. There is no setup step, `PATH`
+elsewhere. Add `--ref v0.3.0` to pin the release. There is no setup step, `PATH`
 change, or launcher replacement.
 
 On Windows use `--entrypoint task-windows`. Herdr 0.9.5 rejects a manifest that
@@ -38,7 +38,7 @@ For a key instead of the second command, add this to
 [[keys.command]]
 key = "prefix+f"
 type = "plugin_action"
-command = "freebuff.integration.new-task"
+command = "jondlorenzo.freebuff.new-task"
 description = "Freebuff: new task"
 ```
 
@@ -46,6 +46,28 @@ Then run `herdr server reload-config` and restart the client (`prefix+q`, then
 `herdr`). If the key does nothing, check that Herdr receives the prefix with
 `prefix+?`; editors that bind `ctrl+b` swallow it first. A second prefix goes in
 `[keys]`, above any `[[keys.command]]`, as `prefix = ["ctrl+b", "ctrl+space"]`.
+
+### Upgrading to 0.3.0
+
+Earlier versions shared `freebuff.integration` with TheMetalStorm's plugin.
+Herdr kept whichever you installed last. This version uses
+`jondlorenzo.freebuff`, so you can keep both. Run `herdr plugin list` first
+and check the source of `freebuff.integration`.
+
+```sh
+herdr plugin install jondlorenzo/herdr-freebuff --ref v0.3.0
+herdr plugin pane open --plugin jondlorenzo.freebuff --entrypoint task
+```
+
+Once the new pane works, close old panes you no longer need. Only run
+`herdr plugin uninstall freebuff.integration` if the old entry points to
+this repo (`jondlorenzo/herdr-freebuff`, formerly `jond34/herdr-freebuff`).
+Leave `TheMetalStorm/herdr-freebuff-plugin` in place.
+
+For a linked checkout of this repo, use `herdr plugin unlink freebuff.integration`
+before updating the checkout, then `herdr plugin link /path/to/herdr-freebuff`.
+If you bound `prefix+f`, change its `command` to `jondlorenzo.freebuff.new-task`
+and reload as above. Freebuff keeps your chats separately.
 
 ## Requirements
 
