@@ -3,7 +3,7 @@
 Notable changes to `herdr-freebuff`. Versions match `version` in
 `herdr-plugin.toml` and use [semantic versioning](https://semver.org/).
 
-## 0.4.0 (unreleased)
+## 0.4.0 — 2026-12-30
 
 - Listen for chat file changes, keep polling as a fallback and spend less
   time scanning open files while a pane is idle.
@@ -21,7 +21,7 @@ Notable changes to `herdr-freebuff`. Versions match `version` in
 
 - Change the plugin id to `jondlorenzo.freebuff` so installing this plugin
   no longer replaces TheMetalStorm's `freebuff.integration`. Existing installs
-  and keybindings need a [one-time update](README.md#upgrading-to-030).
+  and keybindings need a [one-time update](README.md#upgrading-from-02x).
 
 ## 0.2.2 — 2026-11-18
 

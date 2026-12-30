@@ -71,7 +71,18 @@ Run `herdr server reload-config`, then reopen the client. The shortcut
 starts Freebuff in the focused pane's directory. If the key does nothing,
 try `prefix+?` to check whether Herdr receives your prefix.
 
-### Upgrading to 0.3.0
+### Upgrading to 0.4.0
+
+If you installed 0.3.0 from GitHub, the plugin ID and keybindings stay the
+same. To pin this release, run:
+
+```sh
+herdr plugin install jondlorenzo/herdr-freebuff --ref v0.4.0
+```
+
+Open a new plugin pane to use the updated watcher.
+
+### Upgrading from 0.2.x
 
 Earlier versions shared `freebuff.integration` with TheMetalStorm's plugin.
 Herdr kept whichever you installed last. Since 0.3.0 this plugin uses
@@ -79,7 +90,7 @@ Herdr kept whichever you installed last. Since 0.3.0 this plugin uses
 and check the source of `freebuff.integration`.
 
 ```sh
-herdr plugin install jondlorenzo/herdr-freebuff --ref v0.3.0
+herdr plugin install jondlorenzo/herdr-freebuff --ref v0.4.0
 herdr plugin pane open --plugin jondlorenzo.freebuff --entrypoint task
 ```
 
@@ -146,7 +157,7 @@ command. It never sends prompt or response text in a report.
 One Linux run with Node 24.22.1, a single watcher and 24 alternating
 `working` and `idle` events:
 
-| Local measurement | v0.3.0 | This checkout |
+| Local measurement | v0.3.0 | v0.4.0 |
 |---|---:|---:|
 | Median time from log write to recorded report | 273.5 ms | 18 ms |
 | 95th percentile | 476 ms | 19 ms |
